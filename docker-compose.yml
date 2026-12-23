@@ -1,0 +1,96 @@
+# ---------------------------------------------------------------------------
+# Sri Gurukripa Showcase — production-shaped compose stack (app + Postgres 17).
+#
+#   cp .env.production.example .env.production   # then edit the secrets
+#   docker compose --env-file .env.production up -d --build
+#   docker compose --env-file .env.production --profile seed run --rm seed   # demo content (optional)
+#
+# The app container runs migrations on start (see docker-entrypoint.sh). Data lives in the
+# named `pgdata` volume; the rendered-page cache lives in `nextcache`. See docs/Deployments.md.
+# ---------------------------------------------------------------------------
+name: sri-gurukripa-showcase
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-showcase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
+      POSTGRES_DB: ${POSTGRES_DB:-showcase}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-showcase} -d $${POSTGRES_DB:-showcase}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    # Small-store defaults: this database only serves one app container and a handful of
+    # editors. Uncomment to reach it from the host with psql / a GUI client.
+    # ports:
+    #   - "127.0.0.1:55432:5432"
+
+  app:
+    build:
+      context: .
+      target: runner
+      args:
+        # Inlined into sitemap/robots/metadata; set to your public origin.
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}
+    image: sri-gurukripa-showcase:latest
+    restart: unless-stopped
+    # Belt and braces alongside `restart: unless-stopped`: wait for the db healthcheck before
+    # starting the container even on a host restart (the entrypoint would wait anyway).
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-showcase}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-showcase}
+      NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-5}
+      # Trust X-Forwarded-For only when a reverse proxy (Caddy/Traefik/nginx) sits in front.
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      # Optional first-admin bootstrap (only used on first start; existing users are kept).
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-Store Owner}
+    ports:
+      # Bind to localhost only; put a TLS-terminating reverse proxy in front for public access.
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    volumes:
+      # Persist the Next.js incremental cache (rendered pages) across container restarts.
+      - nextcache:/app/.next/cache
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          # A 1 vCPU / 1 GB VPS is plenty for a boutique showcase.
+          memory: 768M
+    stop_grace_period: 20s
+
+  # Optional one-off job: load the "Sri Gurukripa" saree demo catalogue (14 CC-licensed photos).
+  #   docker compose --env-file .env.production --profile seed run --rm seed
+  seed:
+    profiles: ["seed"]
+    build:
+      context: .
+      target: tools
+    image: sri-gurukripa-showcase-tools:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-showcase}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-showcase}
+      NODE_ENV: production
+    command: ["npm", "run", "db:seed"]
+
+volumes:
+  pgdata:
+  nextcache:
