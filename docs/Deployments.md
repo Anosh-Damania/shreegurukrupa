@@ -80,7 +80,7 @@ either file.
 docker build -t sri-gurukripa-showcase:latest .
 docker run -d --name sri-gurukripa-showcase -p 127.0.0.1:3000:3000 \
   -e DATABASE_URL='postgres://showcase:secret@host.docker.internal:55432/showcase' \
-  -e NEXT_PUBLIC_SITE_URL='https://showcase.example.com' \
+  -e NEXT_PUBLIC_SITE_URL='https://shreegurukrupa.co.in' \
   --add-host=host.docker.internal:host-gateway \
   sri-gurukripa-showcase:latest
 ```
@@ -152,7 +152,7 @@ docker compose --env-file .env.production down -v              # stop and DELETE
 ### First deployment checklist
 
 1. `POSTGRES_PASSWORD` is a long random value (`openssl rand -hex 24`).
-2. `NEXT_PUBLIC_SITE_URL` is the real public origin (`https://…`, no trailing slash).
+2. `NEXT_PUBLIC_SITE_URL` is the real public origin (`https://shreegurukrupa.co.in`, no trailing slash).
 3. `ADMIN_EMAIL` / `ADMIN_PASSWORD` set for the first start. The container creates that
    administrator if it does not exist, and leaves it alone on later starts
    (`RESET_PASSWORD=1` resets it). The seed never creates users, and the local test account
@@ -175,32 +175,51 @@ instance). Ranked by cost and simplicity:
 > [`Production-Plan.md`](./Production-Plan.md). This section is the summary; follow the
 > Production Plan when you actually deploy.
 
-Any 1 vCPU / 1 GB RAM / 20 GB SSD VPS with Docker. Capacity is ample: a showcase with a few
-thousand visitors a day uses a fraction of it. Recommended provider: **Hetzner Cloud CX22**
-(Ubuntu 24.04 LTS, ~€4–5 / month); DigitalOcean, Hostinger or a Mumbai-region host work
-identically.
+Any 1 vCPU / 1 GB RAM / 25 GB SSD VPS with Docker. Capacity is ample: a showcase with a few
+thousand visitors a day uses a fraction of it. Recommended: **Vultr Cloud Compute, Regular
+plan** — 1 vCPU / 1 GB RAM / 25 GB SSD / 1 TB transfer, Ubuntu 24.04 LTS, full root on KVM,
+**$5 / month** billed hourly with a $5 monthly cap and the same renewal price, in **Mumbai**
+(or Delhi NCR / Bangalore). Vultr is an established provider (since 2014, 34 regions) with
+an India presence — the cheapest **trusted** option (December 2026). DigitalOcean Bangalore
+($6), AWS Lightsail Mumbai ($7) or Linode Mumbai ($5) work identically — only the "create
+server" clicks differ. A larger **Hetzner EU / Singapore** VM with the same CDN was evaluated
+and rejected: its in-stock 2 GB plan costs more than Vultr's 1 GB, and a CDN cannot cache the
+dynamic HTML, so an offshore origin only adds latency for Indian visitors
+(`Production-Plan.md` §2.1).
+
+In front sits the **free Cloudflare CDN / DNS proxy**: visitor TLS terminates at Cloudflare's
+Indian PoPs; `/_next/static/*` and `/media/*` (both `public, max-age=31536000, immutable`)
+are edge-cached for a year, while HTML stays dynamic (`private, no-store` from Next.js) and
+is never cached at the edge.
 
 ```
-internet ──► Caddy (80/443, TLS via Let's Encrypt) ──► 127.0.0.1:3000 (app container)
-                                                               │
-                                                               └─► db container (private network)
+visitor ──► Cloudflare (DNS + CDN, cache /_next/static/* and /media/*) ──► Caddy (80/443, TLS) ──► 127.0.0.1:3000 (app) ──► db (private)
 ```
 
-1. Create the VPS with an SSH key and point DNS (`A` records for the apex and `www`) at it.
+1. Create a **Vultr** Cloud Compute Regular 1 GB server in Mumbai with an SSH key, create a
+   free **Cloudflare** account, add **`shreegurukrupa.co.in`** and point the registrar at
+   Cloudflare's nameservers; `A` records for `@` and `www` → `SERVER_IP` (grey cloud until TLS
+   works).
 2. Harden the host, install Docker Engine + Compose plugin, and open only 22/80/443 in `ufw`
-   (exact commands in `Production-Plan.md` §4).
-3. Copy the repository to `/srv/sri-gurukripa/app` (`rsync`/`scp`; no git remote by policy),
-   create `.env.production` from `.env.production.example` with a strong
-   `POSTGRES_PASSWORD`, `NEXT_PUBLIC_SITE_URL=https://<your-domain>` and `TRUST_PROXY=true`,
-   then `docker compose --env-file .env.production up -d --build`.
+   (exact commands in `Production-Plan.md` §5).
+3. Copy the repository (`C:\Builds\shreegurukrupa`, formerly `C:\P-POC\Showcase`) to
+   `/srv/sri-gurukripa/app` (`rsync`/`scp`; the GitHub remote is storage only and is not used
+   for deploys), create `.env.production` from `.env.production.example` with a strong
+   `POSTGRES_PASSWORD`, `NEXT_PUBLIC_SITE_URL=https://shreegurukrupa.co.in` and
+   `TRUST_PROXY=true`, then `docker compose --env-file .env.production up -d --build`.
 4. Optionally seed the demo catalogue once:
    `docker compose --env-file .env.production --profile seed run --rm seed`.
-5. Install **Caddy** as a systemd service (`apt install caddy`). Caddy obtains and renews
-   certificates automatically; the production Caddyfile (with HSTS and forwarded headers) is
-   in `Production-Plan.md` §5.
-6. Confirm `https://<your-domain>/api/health` returns `{"ok":true,"database":"up"}`, sign in
+5. Install **Caddy 2.11+** from its official repository (Ubuntu's `caddy` 2.6.2 lacks
+   `client_ip_headers`) and use the production Caddyfile in `Production-Plan.md` §6.5: it
+   trusts only Cloudflare's IP ranges and reads the real visitor IP from `CF-Connecting-IP`,
+   then forwards it in `X-Forwarded-For`; Let's Encrypt certs are obtained and renewed
+   automatically.
+6. Switch both DNS records to **Proxied (orange)**, SSL/TLS to **Full (strict)**, and add the
+   two Cloudflare Cache Rules (`/_next/static/*`, `/media/*`) from `Production-Plan.md` §6.6.
+   Confirm `https://shreegurukrupa.co.in/api/health` returns `{"ok":true,"database":"up"}`, a hashed
+   asset and a `/media/...` image show `cf-cache-status: HIT`, HTML shows `DYNAMIC`, sign in
    at `/admin` with the production administrator, and add the daily backup timer and uptime
-   monitor from `Production-Plan.md` §6.
+   monitor from `Production-Plan.md` §7.
 
 For a fully worked example with every command, file and check in order, use
 [`Production-Plan.md`](./Production-Plan.md).
@@ -236,12 +255,12 @@ Deploy the `Dockerfile` as one service and a managed Postgres as another; set
 
 | Item | Option A | Option B | Option C |
 |---|---|---|---|
-| Compute | €4–6 VPS | electricity | ~$5–10 (small VM + volume) |
+| Compute | $5 VPS (Vultr, Mumbai) | electricity | ~$5–10 (small VM + volume) |
 | Postgres | in the same VPS (container) | same | managed ~$5–10 or container on the same VM |
 | Storage / media | in Postgres (no extra) | disk | volume ~$0.10/GB |
-| TLS | Let's Encrypt via Caddy | tunnel / LE | included |
-| CDN | not needed; media is `immutable` and cached by browsers | — | optional |
-| **Total** | **≈ €5** | **≈ €0–2** | **≈ $10–20** |
+| TLS | Let's Encrypt via Caddy (behind Cloudflare) | tunnel / LE | included |
+| CDN | Cloudflare free plan — edge-caches `/_next/static/*` and `/media/*` | — | optional |
+| **Total** | **≈ $5 (+ 18% GST)** | **≈ $0–2** | **≈ $10–20** |
 
 ---
 

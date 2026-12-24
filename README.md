@@ -56,8 +56,9 @@ Documentation: **[Architecture](docs/architechture.md)** ·
 * **Media without external services.** Uploads are validated by decoding, resized into
   `96/320/640/960/1280/1920` WebP variants and served from `/media/{id}/w/{width}` with
   immutable caching. Listing cards advertise the stored widths via `srcset`/`sizes` and
-  lazy-load; the full-width variant is only requested on the product page gallery. No S3,
-  no CDN, no `next/image` optimizer.
+  lazy-load; the full-width variant is only requested on the product page gallery. No S3
+  and no `next/image` optimizer; in production the free Cloudflare CDN edge-caches these
+  immutable URLs (see `docs/Production-Plan.md` §6.6).
 * **Real seed catalogue.** 14 CC-licensed saree photographs (`scripts/seed-images/`, with
   attribution in `credits.json`) go through the same upload pipeline as CMS uploads, so
   every stored variant and byte size is real.
@@ -234,4 +235,5 @@ See [`.env.example`](.env.example) (local) and
 
 ## License / status
 
-Private project (`"private": true`). Git repository is local only; no remote is configured.
+Private project (`"private": true`). Repository: `https://github.com/Anosh-Damania/shreegurukrupa`
+(working copy `C:\Builds\shreegurukrupa`). See `LICENSE` (proprietary; all rights reserved).

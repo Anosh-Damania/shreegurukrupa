@@ -16,8 +16,8 @@
 | Home page has **other content** | Hero, value ribbon, showcase cards, featured products, collection overview, brand story, visit/contact — all editable in `Site settings` / `Showcase cards`. |
 | Mobile-first and **responsive** | Tailwind CSS v4, mobile drawer navigation, fluid grids, `srcset` with stored image widths. Tested at 390 px and 1440 px. |
 | **Specifications** are a flexible key/value map | `product_profiles.specifications` is JSON (not jsonb) preserving authored order; the form is an add/remove row editor, keys are free text. |
-| **No ION technology**, public technologies only | Next.js, React, TypeScript, Tailwind, Drizzle, postgres.js, Zod, sharp, Playwright, Vitest. No internal packages, no remote CDN at runtime. |
-| **Cheap** to deploy | One small Node container + one Postgres 17 container, or a single VPS. Media lives in Postgres, no object storage, no CDN, no Redis, no managed queue. |
+| **No ION technology**, public technologies only | Next.js, React, TypeScript, Tailwind, Drizzle, postgres.js, Zod, sharp, Playwright, Vitest. No internal packages; the app depends on no external CDN at runtime (the production Cloudflare proxy in front is infrastructure, not an app dependency). |
+| **Cheap** to deploy | One small Node container + one Postgres 17 container, or a single VPS. Media lives in Postgres, no object storage, no Redis, no managed queue. In production the free Cloudflare CDN edge-caches the immutable static/media URLs in front of the VPS (`Production-Plan.md` §2.1, §6.6). |
 | Sound and easy to operate | Migrations on start, tagged cache invalidated on edits, health endpoint, `.env` files, docs, automated tests. |
 
 Non-goals (deliberately absent): shopping cart, checkout, payments, customer accounts,
@@ -341,7 +341,7 @@ CSP with nonces. A reverse proxy is recommended for TLS and rate limiting; see
   enough to keep in a single `pg_dump`. Backups are one file; deploys need one volume, not
   two. At hundreds of high-resolution uploads, moving `media_variants.bytes` to disk/S3
   would be a contained change behind the existing media route (see
-  [`Production-Plan.md`](./Production-Plan.md) §6 for the threshold).
+  [`Production-Plan.md`](./Production-Plan.md) §10 for the threshold).
 * **Server actions instead of a REST API.** The only client is the same Next.js app. It
   removes auth token handling, CORS and API versioning, and lets forms work with
   JavaScript disabled (progressive enhancement).
@@ -361,7 +361,7 @@ CSP with nonces. A reverse proxy is recommended for TLS and rate limiting; see
   used, and the gotchas found while building it.
 * [`docs/Deployments.md`](./Deployments.md) — local setup, Docker Compose, a cheap VPS
   deployment, backups, upgrades, and operational runbooks.
-* [`docs/Production-Plan.md`](./Production-Plan.md) — the step-by-step plan for putting
-  Sri Gurukripa on a real public domain: services, DNS, TLS, email, monitoring, CDN, costs, go-live
-  and rollback.
+* [`docs/Production-Plan.md`](./Production-Plan.md) — the step-by-step playbook for putting
+  Sri Gurukripa on **`shreegurukrupa.co.in`** (Vultr Mumbai + Cloudflare): accounts, server, DNS,
+  TLS, cache rules, backups, monitoring, costs, go-live and rollback.
 * [`README.md`](../README.md) — quick start and command reference.

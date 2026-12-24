@@ -1,0 +1,29 @@
+# Keep the build context small and never bake local state or secrets into an image.
+.git
+.gitignore
+.scratch
+.env
+.env.*
+!.env.example
+node_modules
+.next
+out
+dist
+coverage
+data
+playwright-report
+test-results
+e2e/.auth
+*.log
+*.tsbuildinfo
+docs
+README.md
+AGENTS.md
+tests
+e2e
+playwright.config.ts
+vitest.config.ts
+eslint.config.mjs
+tsconfig.tsbuildinfo
+scripts/dist
+# keep .docker-ca available for the optional npm CA mount; it is never COPYed into an image

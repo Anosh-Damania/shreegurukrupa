@@ -9,50 +9,78 @@ the route we have chosen. `Deployments.md` is the reference for how the compose 
 migrations, backups and the runbook work; this document is the **service choice** and the
 **exact order of commands** from an empty hosting account to a live site.
 
-> **Service chosen: [Hetzner Cloud](https://www.hetzner.com/cloud) CX22** (2 vCPU / 4 GB RAM /
-> 40 GB SSD, Ubuntu 24.04 LTS, ~€4–5 / month, billed hourly, cancel any time). It is the
-> cheapest reliable option that gives a full Linux VM with Docker. DigitalOcean, Hostinger or
-> a Mumbai-region host (AWS Lightsail / E2E) work identically — only the "create server"
-> clicks differ. A 1–2 GB RAM VM is enough; the stack's `app` container is limited to 768 MB.
+> **Decision (December 2026): origin [Vultr Cloud Compute](https://www.vultr.com/products/cloud-compute/) —
+> Regular 1 vCPU / 1 GB RAM / 25 GB SSD / 1 TB transfer in Mumbai (or Delhi NCR / Bangalore),
+> $5 / month — behind the free [Cloudflare](https://www.cloudflare.com/application-services/products/cdn/)
+> CDN / DNS proxy.** Vultr is an established independent cloud provider (founded 2014, 34
+> data-centre regions, KVM virtualisation, full root, Ubuntu 24.04 LTS), billed hourly with a
+> $5 monthly cap, the same price on renewal and no term. Cloudflare terminates visitor TLS
+> at its Indian edge locations, serves cached `/_next/static/*` files and `/media/*` images
+> from there, and forwards everything else over HTTPS (Full strict) to Caddy on the Vultr
+> server. The Cloudflare setup and cache rules are step-by-step in §6.6.
 >
-> Throughout, replace **`YOUR_DOMAIN`** with the domain you buy (for example
-> `srigurukripa.in`) and **`SERVER_IP`** with the IPv4 address Hetzner assigns.
+> **Hetzner EU / Singapore with the same CDN was evaluated and rejected** (§2.1). The
+> "cheaper RAM abroad" premise does not hold in December 2026: Hetzner's cheap 4 GB plan
+> (CX23, €5.99) is marked *not available* most days, and its in-stock 2 GB plan costs
+> €9.99–€15.99 (Helsinki / Singapore) — more than Vultr's 1 GB plan, not less. More
+> importantly, a CDN **will not edge-cache the HTML of this app by default**: every public
+> page is `force-dynamic` and Next.js sends `private, no-cache, no-store, max-age=0,
+> must-revalidate`. So an origin in Europe or Singapore would add 50–170 ms to every page
+> view, search and CMS save for Indian visitors, to save RAM this stack does not need (app
+> container capped at 768 MB, Postgres ~60–100 MB, plus a 2 GB swapfile in §5.2). A
+> **local origin + edge cache for static and media** is both faster and no more expensive.
+>
+> If RAM ever becomes tight, the Vultr **2 GB plan is $10 / month** in the same region —
+> about the same money as Hetzner's 2 GB in Helsinki (€9.99), with a fraction of the
+> latency. Any comparable India-region VPS works identically — only the "create server"
+> clicks differ.
+>
+> **Domain: `shreegurukrupa.co.in`** (already registered). The apex `https://shreegurukrupa.co.in`
+> is the canonical host and `https://www.shreegurukrupa.co.in` permanently redirects to it in the
+> Caddyfile (§6.5). Throughout this plan replace **`SERVER_IP`** with the IPv4 address Vultr
+> assigns.
 
 ---
 
 ## 1. What you end up with
 
 ```
-                       ┌──────────────────────────────────────────────┐
-  visitor / staff ──►  │  DNS: YOUR_DOMAIN (A → SERVER_IP)             │
-  (HTTPS 443)          └──────────────────────┬───────────────────────┘
-                                              │
-                       ┌──────────────────────▼───────────────────────┐
-                       │  Hetzner CX22 (Ubuntu 24.04, 2 vCPU / 4 GB)  │
-                       │  ufw: 22, 80, 443 only                       │
-                       │                                              │
-                       │  Caddy 2 (systemd) :80/:443                  │
-                       │    Let's Encrypt cert, HTTP→HTTPS redirect   │
-                       │              │ reverse_proxy 127.0.0.1:3000 │
-                       │  ┌───────────▼──────────────┐                │
-                       │  │ app  sri-gurukripa-      │  nextcache vol │
-                       │  │      showcase:latest     │                │
-                       │  │ 127.0.0.1:3000 only      │                │
-                       │  └───────────┬──────────────┘                │
-                       │              │ docker network (private)     │
-                       │  ┌───────────▼──────────────┐                │
-                       │  │ db  postgres:17-alpine   │  pgdata vol    │
-                       │  │ no host port             │                │
-                       │  └──────────────────────────┘                │
-                       │                                              │
-                       │  systemd timer → pg_dump → rclone → B2/R2    │
-                       │  UptimeRobot → https://YOUR_DOMAIN/api/health│
-                       └──────────────────────────────────────────────┘
+  visitor / staff
+   (HTTPS 443)
+        │
+┌───────▼─────────────────────────────────────────────┐
+│  Cloudflare CDN + DNS (free plan, proxied/orange)   │
+│   TLS to visitor • Indian PoPs                      │
+│   cache HIT: /_next/static/*, /media/*  (1 year)    │
+│   cache MISS: everything else -> origin over HTTPS  │
+└───────┬─────────────────────────────────────────────┘
+        │ HTTPS (Full strict), Cloudflare IPs only
+┌───────▼─────────────────────────────────────────────┐
+│  Vultr Mumbai (Ubuntu 24.04, 1 vCPU / 1 GB)         │
+│  ufw: 22, 80, 443 only                              │
+│                                                      │
+│  Caddy 2 (systemd) :80/:443                         │
+│    Let's Encrypt cert, HTTP→HTTPS, real client IP   │
+│              │ reverse_proxy 127.0.0.1:3000         │
+│  ┌───────────▼──────────────┐                        │
+│  │ app  sri-gurukripa-      │  nextcache vol         │
+│  │      showcase:latest     │                        │
+│  │ 127.0.0.1:3000 only      │                        │
+│  └───────────┬──────────────┘                        │
+│              │ docker network (private)             │
+│  ┌───────────▼──────────────┐                        │
+│  │ db  postgres:17-alpine   │  pgdata vol            │
+│  │ no host port             │                        │
+│  └──────────────────────────┘                        │
+│                                                      │
+│  systemd timer → pg_dump → rclone → B2/R2            │
+│  UptimeRobot → /api/health (shreegurukrupa.co.in)    │
+└──────────────────────────────────────────────────────┘
 ```
 
-Not in the picture, deliberately: no Redis, no object storage, no CDN at launch (media is
-served from Postgres with one-year immutable caching), no managed database, no Kubernetes,
-no serverless functions.
+Not in the picture, deliberately: no Redis, no object storage (media lives in Postgres and
+is cached at Cloudflare's edge), no managed database, no Kubernetes, no serverless
+functions. Cloudflare's free plan is the only CDN.
 
 ---
 
@@ -62,9 +90,9 @@ Do these in order; each takes a few minutes.
 
 | # | Service | What to get | Cost |
 |---|---|---|---|
-| 1 | **Domain registrar** | `YOUR_DOMAIN` from any ICANN registrar — Namecheap, Cloudflare Registrar, BigRock, GoDaddy. Pick **one** canonical host: use the apex (`YOUR_DOMAIN`) and redirect the other (`www.YOUR_DOMAIN → YOUR_DOMAIN`, already configured in the Caddyfile below). | ~₹800–1,500 / year |
-| 2 | **Hetzner Cloud account** | Sign up at <https://accounts.hetzner.com/signUp>, add a payment method, verify your identity if prompted. | — |
-| 3 | **DNS** | Use the registrar's nameservers, or **Cloudflare DNS** (free plan — add the domain, copy the two nameservers into the registrar). Keep the Cloudflare proxy **off** (grey cloud) at launch so Caddy's certificate challenge works. | ₹0 |
+| 1 | **Domain registrar** | **`shreegurukrupa.co.in` — already registered.** Keep the registrar login safe and make sure you can change its nameservers. Pick **one** canonical host: the apex (`shreegurukrupa.co.in`), with `www.shreegurukrupa.co.in → shreegurukrupa.co.in` redirected in the Caddyfile below. | already owned (renewal only, ~₹500–900 / year) |
+| 2 | **Vultr account** | Sign up at <https://www.vultr.com/> (email + card/PayPal; add billing credit). You will deploy a **Cloud Compute → Regular → 1 vCPU / 1 GB** instance in **Mumbai** with Ubuntu 24.04 LTS and your SSH key in §4.1. | $5 / month (~₹465 + 18% GST) |
+| 3 | **Cloudflare account** | Free plan at <https://dash.cloudflare.com/sign-up>. Add `shreegurukrupa.co.in` as a site, copy the two Cloudflare nameservers into the registrar (replacing the registrar's), and create the `A` records in §4.3. They start **DNS only (grey cloud)** so Caddy can obtain its certificate, then in §6.6 you switch them to **Proxied (orange)** — the CDN and edge cache. | ₹0 |
 | 4 | **Off-site backup bucket** | **Backblaze B2** (first 10 GB free) or **Cloudflare R2** (10 GB free). Create a private bucket named e.g. `sri-gurukripa-backups`. | ₹0–100 / month |
 | 5 | **Uptime monitor** | Free account at [UptimeRobot](https://uptimerobot.com) (or Better Stack). | ₹0 |
 | 6 | **Search Console** | Free [Google Search Console](https://search.google.com/search-console) property (DNS verification). | ₹0 |
@@ -73,7 +101,71 @@ Optional, only if you later want them: transactional e-mail (Resend / Amazon SES
 sends none today), error tracking (Sentry), privacy-friendly analytics (Plausible / Umami).
 None are required at launch.
 
-**Indicative total: ~₹600–900 / month** (one VPS + domain amortised; everything else free).
+**Indicative total: ~₹550–700 / month** (≈₹550 Vultr incl. 18% GST + the domain's renewal cost
+amortised; the domain itself is already owned. Cloudflare, TLS, backups within the free tier
+and monitoring are free).
+
+### 2.1 Origin + CDN: Vultr Mumbai (chosen) vs Hetzner EU / Singapore
+
+Checked 24 December 2026. Two requirements shape the choice:
+
+1. **Trusted provider, India data centre, full Linux VM (root + Docker), hourly/monthly
+   billing, no long-term lock-in.** Small unknown hosts offering ₹299 VPS (PingRack,
+   VyomCloud, Host IT Smart, etc.) are excluded — no track record.
+2. **A CDN in front for static assets and images** — free Cloudflare in every case.
+
+#### India-origin VPS (chosen family)
+
+| Provider (established) | India location | Entry plan | Price / month (USD before 18% GST) | Notes |
+|---|---|---|---|---|
+| **Vultr** (chosen) | Mumbai, Delhi NCR, Bangalore | Regular — 1 vCPU / 1 GB / 25 GB SSD / 1 TB | **$5.00** | Hourly billing, $5/month cap, same renewal price, no term, KVM, full root; 2 GB is $10 |
+| DigitalOcean | Bangalore (BLR1) | Basic — 1 vCPU / 1 GiB / 25 GiB SSD / 1 TB | $6.00 | Per-second billing, $6 monthly cap; mature platform |
+| Linode (Akamai) | Mumbai, Chennai | Nanode 1 GB — 1 vCPU / 1 GB / 25 GB SSD / 1 TB | $5.00 | Comparable to Vultr |
+| AWS Lightsail | Mumbai | General purpose — 2 vCPU / 1 GB / 40 GB SSD / 1 TB | $7.00 | Amazon-operated; simplest AWS product for a single VM |
+| OVHcloud | Mumbai | VPS-1 — 2 vCPU / 4 GB / 40 GB NVMe | $5.50 | Great specs, but often **sold out** in Mumbai |
+
+#### Hetzner EU / Singapore (evaluated for "cheaper RAM" + CDN)
+
+Hetzner's regular line only (the cheap **Cost-Optimized CX23** at €5.99 for 4 GB is excluded
+because Hetzner marked the whole line **"not available"** on 5 and 22 December 2026, with
+short restocks that sell out within the hour; it is EU-only and cannot be planned around).
+Prices include IPv4, exclude 19% EU VAT, and are per month (hourly capped).
+
+| Hetzner plan | Spec | Helsinki EU | Germany EU | Singapore | Traffic included | Traffic overage |
+|---|---|---|---|---|---|---|
+| CPX02 | 1 vCPU / 1 GB / 20 GB NVMe | €5.49 | €6.49 | €7.99 | 20 TB EU · 0.5 TB SG | €1 / TB EU · **€7.40 / TB SG** |
+| **CPX12** | **1 vCPU / 2 GB / 40 GB NVMe** | **€9.99** | €11.99 | €15.99 | 20 TB EU · 0.5 TB SG | €1 / TB EU · €7.40 / TB SG |
+| CPX22 | 2 vCPU / 4 GB / 80 GB NVMe | €16.99 | €19.99 | €26.99 | 20 TB EU · 1 TB SG | €1 / TB EU · €7.40 / TB SG |
+
+#### Why the local origin + CDN wins
+
+| Factor | **Vultr Mumbai $5 + Cloudflare (chosen)** | Hetzner CPX12 €9.99 (Helsinki) / €15.99 (Singapore) + Cloudflare |
+|---|---|---|
+| Price | $5 (~₹465) | €9.99 (~₹990) Helsinki · €15.99 (~₹1,585) Singapore — **2–3.4× more** |
+| RAM | 1 GB + 2 GB swap — app capped at 768 MB, Postgres ~60–100 MB, idle < 400 MB | 2 GB — more headroom than needed for this stack |
+| India round-trip latency | ~16–35 ms (probes in country; Mumbai is where the VPS and DB live) | ~150–170 ms Finland · ~150 ms Singapore; an Indian visitor's first byte waits for it |
+| HTML on a CDN | Not edge-cached: public pages are `force-dynamic` → `Cache-Control: private, no-cache, no-store, max-age=0, must-revalidate` (Next.js `getCacheControlHeader`). A Cloudflare Cache Rule *could* override it, but this plan deliberately does not — HTML stays fresh after every CMS save | Same — the CDN cannot hide the origin for HTML unless you override the headers and accept stale pages until the CMS edit purges the cache |
+| Static + media on a CDN | `/_next/static/*` (content-hashed) and `/media/<id>/w/<width>` (`Cache-Control: public, max-age=31536000, immutable`) are cached at Cloudflare's Indian PoPs, so repeat visitors are served without touching the VPS | Same benefit, but every HTML page view still pays the Europe/Singapore round trip |
+| Traffic allowance | 1 TB included | 20 TB EU (0.5 TB Singapore — an image-heavy launch with 100k views can exceed it at €7.40/TB) |
+| Billing in INR | Card/PayPal in USD + 18% GST | EUR/USD + 19% EU VAT / GST — only sensible if you need the extra RAM |
+
+**Conclusion:** Hetzner's premise — cheaper RAM offshore plus a CDN — does not pay off on
+this app. Its in-stock 2 GB plan is already more expensive than Vultr Mumbai's 1 GB, which
+is sufficient (see the sizing note just below); and because the CDN cannot cache dynamic
+HTML, the offshore origin slows down every page view, search and CMS save for the actual
+audience. If you ever need more RAM, the Vultr 2 GB plan is $10 in Mumbai; if you need a
+bigger traffic allowance, Cloudflare's edge already absorbs it.
+
+> **About the 1 GB RAM plan.** The compose file caps the `app` container at 768 MB and defaults
+> `DATABASE_POOL_MAX` to 5; Postgres on a showcase this size uses ~60–100 MB. 1 GB is
+> sufficient for launch. If memory pressure shows in `docker stats` (or you add many large
+> photos), resize to the 2 GB plan ($10) from the Vultr console in a couple of clicks — no
+> rebuild needed. A 2 GB swapfile is added in §5.2 regardless, so a `docker build` or a
+> `pg_dump` never hits the OOM killer on the 1 GB plan.
+
+> **Alternatives that work identically:** DigitalOcean Bangalore ($6), Linode Mumbai ($5) and
+> Lightsail Mumbai ($7). Only §4.1 changes; everything from §5 onwards is the same. GST at 18%
+> is added on top of USD prices for an Indian billing address.
 
 ---
 
@@ -81,7 +173,7 @@ None are required at launch.
 
 Before creating the server, make sure the release you are about to deploy is green.
 
-1. **Decide the canonical origin**: `https://YOUR_DOMAIN`, no trailing slash. It is inlined
+1. **Decide the canonical origin**: `https://shreegurukrupa.co.in`, no trailing slash. It is inlined
    into `NEXT_PUBLIC_SITE_URL` **at build time**.
 2. **Run all checks from the project root**:
    ```powershell
@@ -104,62 +196,89 @@ Before creating the server, make sure the release you are about to deploy is gre
    those photos stay on the public site, CC BY and CC BY-SA require visible attribution
    (creator, licence, source link) — add an "Image credits" page/section, or replace them
    with your own photography before launch.
-6. **Note the git state**: the repository has no remote by policy. You will copy the working
-   tree to the server in §6; it includes the current `Dockerfile`, `docker-compose.yml`,
-   `scripts/seed-images/` and `drizzle/`.
+6. **Note the git state**: the repository of record is now
+   [`C:\Builds\shreegurukrupa`](https://github.com/Anosh-Damania/shreegurukrupa) (the GitHub
+   remote is for storage only — nothing in this plan pushes or pulls from it). You copy the
+   working tree to the server in §6.1; it includes the current `Dockerfile`,
+   `docker-compose.yml`, `scripts/seed-images/` and `drizzle/`.
 
 ---
 
 ## 4. Create the server and point DNS
 
-### 4.1 Create the Hetzner server
+### 4.1 Create the Vultr server
 
-1. Log in to <https://console.hetzner.cloud>, create a **project** (e.g. `sri-gurukripa`).
-2. **Add Server**:
-   * **Location**: any (e.g. Nuremberg or Falkenstein; a closer region gives lower latency).
-   * **Image**: **Ubuntu 24.04 LTS**.
-   * **Type**: **Shared vCPU → CX22** (2 vCPU, 4 GB RAM, 40 GB SSD).
-   * **SSH keys**: add your public key **before** creating the server (create one below if
-     you do not have one).
-   * **Volumes / Firewall / Backups**: skip for now.
-   * **Name**: `sri-gurukripa-prod`.
-3. Click **Create & Buy now**. Note the server's **IPv4 address** (`SERVER_IP`).
-
-If you do not have an SSH key yet, create one on your machine (PowerShell):
+First create an SSH key on your machine (PowerShell) if you do not already have one — Vultr
+asks for it **before** deployment:
 
 ```powershell
 ssh-keygen -t ed25519 -C sri-gurukripa-deploy -f "$env:USERPROFILE\.ssh\sri-gurukripa"
 Get-Content "$env:USERPROFILE\.ssh\sri-gurukripa.pub"
 ```
 
-Paste the printed `ssh-ed25519 …` line into Hetzner's **SSH keys** step (or add it under
-**Security → SSH keys** and attach it when creating the server).
+1. Sign in at <https://my.vultr.com>.
+2. **Account → SSH Keys → Add SSH Key**: paste the printed `ssh-ed25519 …` line, name it
+   `sri-gurukripa-deploy`, click **Add SSH Key**.
+3. **Products → Deploy → Cloud Compute → Regular**:
+   * **CPU & Storage Technology**: **Regular Performance** (Intel, regular SSD — the $5 tier).
+     *Do not* pick High Frequency or High Performance unless you want the $6 NVMe tier.
+   * **Server Location**: **Mumbai** (also listed: Delhi NCR, Bangalore — pick the one closest
+     to your visitors; all have the same price).
+   * **Server Image**: **Ubuntu 24.04 LTS x64** (plain OS, not an app image).
+   * **Server Size**: **1 vCPU / 1 GB RAM / 25 GB SSD / 1 TB transfer — $5 / month**.
+   * **SSH Keys**: tick `sri-gurukripa-deploy`.
+   * **Auto Backups / IPv6 / DDOS / Additional Features**: leave off for now.
+   * **Server Hostname & Label**: `sri-gurukripa-prod`.
+   * **Billing Type**: **Hourly** (capped at $5/month; cancel any time).
+4. Click **Deploy Now**. It becomes **Running** within ~60 seconds. The server's **IPv4
+   address** (`SERVER_IP`) is shown at the top of the instance page and in the welcome e-mail.
 
-### 4.2 Optionally add Hetzner's firewall
-
-In Hetzner console → **Firewalls → Create Firewall**, add inbound rules for **TCP 22, 80,
-443** from `0.0.0.0/0` and `::/0`, then attach the firewall to the server. You will also run
-`ufw` inside the server (step 5.2) — both layers are cheap and harmless.
-
-### 4.3 Point DNS at the server
-
-In your registrar or Cloudflare DNS, create these records (TTL 300 while setting up):
-
-| Type | Name | Value |
-|---|---|---|
-| `A` | `@` (apex `YOUR_DOMAIN`) | `SERVER_IP` |
-| `A` | `www` | `SERVER_IP` |
-
-If you use Cloudflare DNS, keep both records **DNS only** (grey cloud) until TLS is working.
-Verify propagation from your machine:
+Because the SSH key was added at deploy time, `root` login is **key-only from the start** —
+there is no password to hand out. Test from your machine:
 
 ```powershell
-Resolve-DnsName YOUR_DOMAIN -Type A
-# should show SERVER_IP
+ssh -i "$env:USERPROFILE\.ssh\sri-gurukripa" root@SERVER_IP "hostname && echo OK"
+```
+
+> Some Vultr accounts created without a key may receive a root password by e-mail; in that
+> case SSH in with the password, add the public key to `/root/.ssh/authorized_keys`
+> (step 5.0 below), and continue with the key login.
+
+### 4.2 Vultr firewall
+
+Vultr provides a free **Cloud Firewall** — optional because you also run `ufw` in step 5.2.
+Either attach **Products → Network → Firewalls → Add Firewall** with inbound rules allowing
+**TCP 22, 80, 443** from `0.0.0.0/0` (and `::/0`) to the instance, or rely on `ufw` alone.
+Ports **80 and 443 must stay open to Cloudflare** — they are how the CDN reaches Caddy. Do
+not restrict them to your own IP. (Optional hardening: after go-live, restrict 80/443 to
+Cloudflare's published ranges from <https://www.cloudflare.com/ips-v4> and `/ips-v6`, which
+rarely change; keep port 22 open for your own IP only.) Vultr's platform-level DDoS
+protection is automatic and needs no configuration.
+
+### 4.3 Point DNS at the server (Cloudflare)
+
+You created the free Cloudflare account in §2. In the Cloudflare dashboard for `shreegurukrupa.co.in`
+(the registrar's nameservers must point to the two Cloudflare nameservers), create these
+records under **DNS → Records** (TTL Auto):
+
+| Type | Name | Content | Proxy status |
+|---|---|---|---|
+| `A` | `@` (apex `shreegurukrupa.co.in`) | `SERVER_IP` | **DNS only (grey cloud)** for now |
+| `A` | `www` | `SERVER_IP` | **DNS only (grey cloud)** for now |
+
+Keep both **grey cloud** until the certificate exists — Caddy has to complete its
+Let's Encrypt challenge before Cloudflare can proxy HTTPS (step 6.5). In §6.6 you switch both
+to **Proxied (orange cloud)** and set SSL/TLS to **Full (strict)**.
+
+Verify propagation from your machine (it will show Cloudflare's IPs once you switch to
+proxied, `SERVER_IP` while grey):
+
+```powershell
+Resolve-DnsName shreegurukrupa.co.in -Type A
 ```
 
 Also set up **SPF/DMARC** records so nobody can spoof your domain even though the app sends no
-e-mail:
+e-mail (in Cloudflare DNS, leave them DNS only):
 
 | Type | Name | Value |
 |---|---|---|
@@ -170,11 +289,26 @@ e-mail:
 
 ## 5. Harden and prepare the server
 
-Connect as root (Hetzner's default) and then work through the steps below.
+### 5.0 First login
+
+The SSH key added at deploy time lets you log in as `root` directly:
 
 ```powershell
 ssh -i "$env:USERPROFILE\.ssh\sri-gurukripa" root@SERVER_IP
 ```
+
+If your account was created without a key, SSH in with the root password from the Vultr
+e-mail and install the key first:
+
+```bash
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+echo 'ssh-ed25519 AAAA...PASTE_THE_PUBLIC_KEY_LINE_HERE... sri-gurukripa-deploy' >> /root/.ssh/authorized_keys
+chmod 600 /root/.ssh/authorized_keys
+```
+
+Then close the session and reconnect with the `ssh -i …` command above before continuing.
+
+All of §5.1 onwards is run on the server as `root` unless a command says `sudo` or `deploy`.
 
 ### 5.1 Create a deploy user and lock down SSH
 
@@ -220,6 +354,14 @@ sudo ufw status verbose
 sudo apt-get update && sudo apt-get upgrade -y
 sudo apt-get install -y unattended-upgrades fail2ban ca-certificates curl gnupg
 sudo dpkg-reconfigure -plow unattended-upgrades   # choose "Yes"
+
+# 2 GB swapfile — headroom on the 1 GB RAM plan during image builds and backups
+sudo fallocate -l 2G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+swapon --show
 ```
 
 ### 5.3 Install Docker Engine + Compose plugin
@@ -251,14 +393,23 @@ sudo chown -R deploy:deploy /srv/sri-gurukripa
 
 ### 5.5 Install Caddy (reverse proxy + automatic TLS)
 
-Caddy is packaged in Ubuntu 24.04:
+Install Caddy from its **official repository**, not Ubuntu's `universe` package: Ubuntu 24.04
+ships Caddy **2.6.2** (2022), which lacks `trusted_proxies` and `client_ip_headers` — both are
+needed behind Cloudflare in §6.5. The official repo installs Caddy 2.11.x.
 
 ```bash
+sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+  | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+  | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+sudo apt-get update
 sudo apt-get install -y caddy
-caddy version
+caddy version      # expect v2.11.x or newer
 ```
 
-It starts immediately with a placeholder config; you will replace the config in §6.4.
+It starts immediately with a placeholder config; you will replace the config in §6.5.
 
 ---
 
@@ -268,8 +419,9 @@ All remaining commands run as `deploy` on the server, except where noted.
 
 ### 6.1 Copy the project to the server
 
-From your **local** machine's project root (`C:\P-POC\Showcase`), use `rsync` (Git Bash or
-WSL) or a tar over SSH. `rsync` is simplest if available:
+From your **local** machine's project root (the `shreegurukrupa` repo — `C:\Builds\shreegurukrupa`,
+formerly `C:\P-POC\Showcase`), use `rsync` (Git Bash or WSL) or a tar over SSH. `rsync` is
+simplest if available:
 
 ```bash
 rsync -az --delete \
@@ -311,10 +463,10 @@ POSTGRES_USER=showcase
 POSTGRES_PASSWORD=REPLACE_WITH_OPENSSL_RAND_HEX_24
 POSTGRES_DB=showcase
 APP_PORT=3000
-NEXT_PUBLIC_SITE_URL=https://YOUR_DOMAIN
+NEXT_PUBLIC_SITE_URL=https://shreegurukrupa.co.in
 DATABASE_POOL_MAX=5
 TRUST_PROXY=true
-ADMIN_EMAIL=owner@YOUR_DOMAIN
+ADMIN_EMAIL=owner@shreegurukrupa.co.in
 ADMIN_PASSWORD=REPLACE_WITH_A_UNIQUE_STRONG_PASSWORD
 ADMIN_NAME=Sri Gurukripa
 EOF
@@ -384,16 +536,36 @@ the content of your local database to production, take a dump locally
 
 ### 6.5 Configure Caddy (HTTPS in front of the app)
 
+While DNS is still **grey cloud** (step 4.3), Caddy obtains a Let's Encrypt certificate directly.
+Then from §6.6 Cloudflare proxies in front of it and terminates visitor TLS at its edge; Caddy
+still validates with Let's Encrypt (HTTP-01 passes through the proxy) and serves valid HTTPS
+to Cloudflare under **Full (strict)**.
+
+Cloudflare appends to any `X-Forwarded-For` a visitor sends, so the left-most entry can be
+forged. Do **not** trust it directly. Caddy ≥ 2.7 verifies the connecting peer is inside
+Cloudflare's published ranges and then reads **`CF-Connecting-IP`**, which only Cloudflare sets.
 Replace `/etc/caddy/Caddyfile` with:
 
 ```bash
 sudo tee /etc/caddy/Caddyfile > /dev/null <<'EOF'
-# Redirect www to the apex canonical host
-www.YOUR_DOMAIN {
-    redir https://YOUR_DOMAIN{uri} permanent
+# Trust Cloudflare's edge as the proxy: verify the TCP peer is in a Cloudflare range,
+# then read the real visitor IP from CF-Connecting-IP (not the spoofable X-Forwarded-For).
+# Ranges: https://www.cloudflare.com/ips-v4 and /ips-v6 (15 IPv4 + 7 IPv6, last changed 2023).
+# NOTE: Caddyfile has no line continuation — the trusted_proxies directive must be ONE line.
+{
+    servers {
+        trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+        client_ip_headers CF-Connecting-IP
+        trusted_proxies_strict
+    }
 }
 
-YOUR_DOMAIN {
+# Redirect www to the apex canonical host
+www.shreegurukrupa.co.in {
+    redir https://shreegurukrupa.co.in{uri} permanent
+}
+
+shreegurukrupa.co.in {
     encode zstd gzip
 
     header {
@@ -406,13 +578,9 @@ YOUR_DOMAIN {
     # The app already sets X-Frame-Options, X-Content-Type-Options,
     # Referrer-Policy and Permissions-Policy for its own responses.
     reverse_proxy 127.0.0.1:3000 {
-        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-For {client_ip}
         header_up X-Forwarded-Proto {scheme}
     }
-
-    # Long-lived caching at the edge for immutable media variants
-    @media path /media/*
-    header @media Cache-Control "public, max-age=31536000, immutable"
 }
 EOF
 
@@ -421,23 +589,119 @@ sudo systemctl reload caddy
 sudo journalctl -u caddy -n 30 --no-pager
 ```
 
+Notes on this Caddyfile:
+
+* `trusted_proxies` + `client_ip_headers CF-Connecting-IP` make `{client_ip}` the real
+  visitor IP whenever the request came through Cloudflare. A direct request from anywhere else
+  falls back to its TCP address, so a forged `CF-Connecting-IP: 1.2.3.4` header is ignored.
+  The login throttle (`TRUST_PROXY=true` + `getClientKey()` reads the first
+  `X-Forwarded-For` hop) therefore throttles the real attacker, not Cloudflare's edge IP.
+* `header_up X-Forwarded-For {client_ip}` overwrites the upstream header with the verified
+  IP, so the app never sees a forged value.
+* No `Cache-Control` override is needed here for media: the app already sends
+  `public, max-age=31536000, immutable` on `/media/*` and Next.js serves `/_next/static/*`
+  with one-year immutable caching. Cloudflare's rules in §6.6 cache both at the edge.
+  HTML is intentionally **not** cached (it is `private, no-store` from Next.js — see §2.1).
+* `caddy validate` must pass before reload. With Caddy 2.6.2 from Ubuntu's repo,
+  `trusted_proxies`/`client_ip_headers` would fail validation — that is why §5.5 installs from
+  the official repo.
+
 Caddy obtains the Let's Encrypt certificate on the first request (make sure ports 80 and 443
-are open and DNS already points at `SERVER_IP`). From your machine:
+are open, **DNS is still grey cloud**, and the A records already point at `SERVER_IP`).
+From your machine:
 
 ```powershell
-curl -I https://YOUR_DOMAIN
+curl -I https://shreegurukrupa.co.in
 # HTTP/2 200, strict-transport-security present
-curl -I http://YOUR_DOMAIN
+curl -I http://shreegurukrupa.co.in
 # 308 redirect to https://
-curl -I https://www.YOUR_DOMAIN
-# 308 redirect to https://YOUR_DOMAIN/
+curl -I https://www.shreegurukrupa.co.in
+# 308 redirect to https://shreegurukrupa.co.in/
 ```
 
 If the certificate is not issued within a minute, check `journalctl -u caddy -n 100` and
-confirm DNS: `Resolve-DnsName YOUR_DOMAIN -Type A`.
+confirm DNS: `Resolve-DnsName shreegurukrupa.co.in -Type A` should return `SERVER_IP`.
 
 > The **first** Caddy request may arrive before DNS propagates fully; if so, wait for
 > propagation and run `sudo systemctl restart caddy`.
+
+### 6.6 Put Cloudflare in front (CDN + edge cache)
+
+This is the CDN layer. Do it **after** §6.5 has a valid certificate.
+
+**a) Turn on the proxy.** In the Cloudflare dashboard → **DNS → Records**, edit both `A`
+records (`@` and `www`) and flip **Proxy status** to **Proxied** (orange cloud). Then
+**SSL/TLS → Overview**: choose **Full (strict)**. On **SSL/TLS → Edge Certificates**, turn on
+**Automatic HTTPS Rewrites** and **HSTS** (max-age 6 months, include subdomains, no preload),
+but leave **Always Use HTTPS OFF** — Cloudflare's Always Use HTTPS also redirects
+`/.well-known/acme-challenge/*`, which can break Caddy's automatic renewal. Caddy already
+redirects every plain-HTTP request to HTTPS itself and exempts the ACME challenge path, so
+visitors are still forced to HTTPS. Confirm:
+
+```powershell
+Resolve-DnsName shreegurukrupa.co.in -Type A   # now returns Cloudflare IPs, not SERVER_IP
+curl.exe -sI https://shreegurukrupa.co.in | Select-String "server|cf-cache-status|cf-ray|strict-transport"
+# server: cloudflare, cf-cache-status: DYNAMIC (HTML is not cached), cf-ray present
+curl.exe -sI http://shreegurukrupa.co.in | Select-String "HTTP/|location"
+# 308 -> https://shreegurukrupa.co.in/ (redirect inserted by Caddy, passed through Cloudflare)
+```
+
+With Full (strict), Cloudflare validates Caddy's Let's Encrypt certificate on every origin
+request. Caddy renews over HTTP-01 through Cloudflare port 80 — Caddy tries TLS-ALPN first,
+sees it fail behind the proxy, and learns to prefer HTTP-01; no Cloudflare origin certificate
+is needed. If a renewal ever fails, check `journalctl -u caddy -n 100` and confirm
+`http://shreegurukrupa.co.in/.well-known/acme-challenge/test` reaches Caddy (404 from Caddy, not a
+Cloudflare redirect).
+
+**b) Cache static assets at the edge.** Create a cache rule for Next.js's content-hashed
+build files and one for the immutable media variants. In **Caching → Cache Rules → Create
+rule**:
+
+| Rule name | When incoming requests match (custom filter expression) | Then |
+|---|---|---|
+| `next-static-immutable` | `(starts_with(http.request.uri.path, "/_next/static/"))` | Cache eligibility: **Eligible for cache** · Edge TTL: **Use cache-control header if present, use default Cloudflare caching behavior if not** · Browser TTL: Respect origin |
+| `media-immutable` | `(starts_with(http.request.uri.path, "/media/"))` | Cache eligibility: **Eligible for cache** · Edge TTL: **Use cache-control header if present, use default Cloudflare caching behavior if not** · Browser TTL: Respect origin |
+
+Why this matters: `/_next/static/*` filenames include a content hash (a deploy that changes
+code produces new filenames, so the old cache entries are harmless) and `/media/<uuid>/w/<n>`
+paths have no file extension — Cloudflare's default cache rules would *not* cache them, so
+the explicit rule is required. The app already sends `Cache-Control: public,
+max-age=31536000, immutable` for media; for `/_next/static/*`, Next.js sends `public,
+max-age=31536000, immutable` in production. Because Edge TTL respects the origin header,
+these are served `cf-cache-status: HIT` from the nearest Cloudflare PoP (Mumbai, Delhi,
+Chennai, Bangalore, Hyderabad, …) for a year and never touch the Vultr origin on a cache hit.
+
+Do **not** add a rule that caches HTML. Public pages send `Cache-Control: private, no-cache,
+no-store, max-age=0, must-revalidate` because Next.js renders them `force-dynamic` (cached
+database snapshot via `unstable_cache`, revalidated on every CMS save); `/admin/*` and
+`/api/*` must never be cached either. Cloudflare automatically bypasses the cookie-bearing
+admin paths and non-GET requests; the two rules above are the only cache rules you need.
+
+**c) Verify the cache is actually working.**
+
+```powershell
+# Grab a real hashed asset URL from the home page HTML, then request it twice
+$html  = (Invoke-WebRequest https://shreegurukrupa.co.in -UseBasicParsing).Content
+$asset = [regex]::Match($html, '/_next/static/[^"]+\.(css|js)').Value
+curl.exe -sI "https://shreegurukrupa.co.in$asset" | Select-String "cache-control|cf-cache-status|age"
+# first request: MISS; run it again: HIT, cf-cache-status: HIT, age present
+curl.exe -sI "https://shreegurukrupa.co.in/media/<uuid>/w/640" | Select-String "cache-control|cf-cache-status|age"
+# public, max-age=31536000, immutable and cf-cache-status: HIT after the first request
+curl.exe -sI https://shreegurukrupa.co.in/silk | Select-String "cache-control|cf-cache-status"
+# cf-cache-status: DYNAMIC — HTML deliberately bypasses the CDN
+```
+
+**d) Optional Cloudflare settings worth switching on (all free):** **Network → WebSockets** on
+(default), **Speed → Optimization → Brotli** on, **Caching → Tiered Cache** on (topology
+smart), **Security → Bot Fight Mode** off unless you see abuse (it can challenge Googlebot),
+**Security → WAF → Custom rules** later if needed. **Scrape Shield → Email Address
+Obfuscation** is harmless for this site. Do not enable **Rocket Loader** or auto-minify —
+Next.js ships its own hashed, optimised CSS/JS.
+
+**e) Maintain the trusted IP list.** Cloudflare's ranges (in the Caddyfile from §6.5) last
+changed in 2023 and change rarely. Once a quarter, compare `https://www.cloudflare.com/ips-v4`
+and `/ips-v6` with the Caddyfile; if a range was added or removed, edit the list, run
+`sudo caddy validate --config /etc/caddy/Caddyfile` and `sudo systemctl reload caddy`.
 
 ---
 
@@ -533,9 +797,9 @@ docker compose --env-file .env.production exec -T db dropdb -U showcase showcase
 In UptimeRobot (free):
 
 1. **Add New Monitor** → type **HTTPS**, friendly name `Sri Gurukripa health`,
-   URL `https://YOUR_DOMAIN/api/health`, interval 1 minute (or 5 on the free plan),
+   URL `https://shreegurukrupa.co.in/api/health`, interval 1 minute (or 5 on the free plan),
    advanced setting: **keyword** `"ok":true` must exist.
-2. Add a second monitor for `https://YOUR_DOMAIN` (keyword `Sri Gurukripa`).
+2. Add a second monitor for `https://shreegurukrupa.co.in` (keyword `Sri Gurukripa`).
 3. Set the alert contact to your e-mail (and phone/Telegram if offered).
 4. Confirm both show **Up**.
 
@@ -544,7 +808,7 @@ application outage, not just a port ping.
 
 ### 7.3 Log rotation and disk guard
 
-Cap Docker's logs so they cannot fill the 40 GB disk — create
+Cap Docker's logs so they cannot fill the 25 GB disk — create
 `/etc/docker/daemon.json`:
 
 ```bash
@@ -562,10 +826,10 @@ weekly with `df -h`; the seeded stack uses ~35 MB of database data.
 
 ### 7.4 Search engines
 
-1. Add `https://YOUR_DOMAIN` as a property in **Google Search Console**, verify via a DNS
+1. Add `https://shreegurukrupa.co.in` as a property in **Google Search Console**, verify via a DNS
    `TXT` record at your DNS provider.
-2. Submit `https://YOUR_DOMAIN/sitemap.xml` under **Sitemaps**.
-3. Open `https://YOUR_DOMAIN/robots.txt` and confirm the `Sitemap:` line uses the real
+2. Submit `https://shreegurukrupa.co.in/sitemap.xml` under **Sitemaps**.
+3. Open `https://shreegurukrupa.co.in/robots.txt` and confirm the `Sitemap:` line uses the real
    domain (it does when `NEXT_PUBLIC_SITE_URL` was set before the build).
 
 ---
@@ -574,28 +838,37 @@ weekly with `df -h`; the seeded stack uses ~35 MB of database data.
 
 Work down this list and tick each box; do not skip the restore drill.
 
-- [ ] Hetzner CX22 created with the SSH key; note `SERVER_IP`.
-- [ ] DNS: `A` for apex and `www` → `SERVER_IP`; TTL 300; Cloudflare proxy off; `Resolve-DnsName` confirms.
+- [ ] Vultr Cloud Compute Regular 1 GB created in Mumbai (Ubuntu 24.04 LTS, hourly billing, SSH key `sri-gurukripa-deploy` attached); `SERVER_IP` noted; `ssh -i … root@SERVER_IP` prints `OK`.
+- [ ] Cloudflare account created; domain active on Cloudflare nameservers; DNS `A` for apex and `www` → `SERVER_IP` (grey cloud at first); `Resolve-DnsName` confirms.
 - [ ] `deploy` user created, root password login disabled, `ufw` allows only 22/80/443,
   unattended upgrades on.
 - [ ] Docker Engine + Compose plugin installed; `docker ps` works without `sudo`.
 - [ ] Project copied to `/srv/sri-gurukripa/app` (no `.env`, no `.git`, no `node_modules`).
 - [ ] `/srv/sri-gurukripa/app/.env.production` exists, mode `600`, with a random
-  `POSTGRES_PASSWORD`, the real `NEXT_PUBLIC_SITE_URL=https://YOUR_DOMAIN`, a unique
+  `POSTGRES_PASSWORD`, the real `NEXT_PUBLIC_SITE_URL=https://shreegurukrupa.co.in`, a unique
   `ADMIN_PASSWORD`, `TRUST_PROXY=true`.
 - [ ] `docker compose --env-file .env.production up -d --build` → both containers `healthy`,
   entrypoint log shows 3 migrations applied and the admin created,
   `curl http://127.0.0.1:3000/api/health` → `{"ok":true,"database":"up"}`.
 - [ ] `--profile seed run --rm seed` done (or your own catalogue entered).
-- [ ] Caddyfile installed; `caddy validate` passes; `journalctl -u caddy` shows the
-  certificate issued; `https://YOUR_DOMAIN` returns 200; HTTP → HTTPS redirect works;
-  `www` → apex redirect works; HSTS header present.
-- [ ] `https://YOUR_DOMAIN/admin/login` loads over HTTPS and the production admin signs in;
+- [ ] Caddy **2.11+** installed from the official repo (§5.5); the hardened Caddyfile
+  (`trusted_proxies` + `client_ip_headers CF-Connecting-IP`) installed; `caddy validate`
+  passes; `journalctl -u caddy` shows the certificate issued while DNS is still grey cloud;
+  `https://shreegurukrupa.co.in` returns 200; HTTP → HTTPS and `www` → apex redirects work; HSTS
+  present.
+- [ ] Cloudflare: both `A` records **Proxied** (orange), SSL/TLS **Full (strict)**, Automatic
+  HTTPS Rewrites + HSTS on, **Always Use HTTPS off** (Caddy does the HTTP→HTTPS redirect and
+  exempts ACME challenges); the two Cache Rules (`/_next/static/*`, `/media/*`) active; a
+  hashed asset and a `/media/.../w/640` image return `cf-cache-status: HIT` on the second
+  request while `/` and `/silk` return `DYNAMIC`; `https://shreegurukrupa.co.in/admin/login` signs in
+  through Cloudflare; wrong-password attempts throttle on the real visitor IP (Caddy logs
+  show the true IP, not a Cloudflare edge IP).
+- [ ] `https://shreegurukrupa.co.in/admin/login` loads over HTTPS and the production admin signs in;
   the local demo admin does not exist on the server.
 - [ ] Public smoke test on the live domain: home, `/silk`, `/silk/banarasi`, a product page,
   the "Visit" link from a sub-page (`/#visit`), search, listing "Load more", mobile width
   (390 px).
-- [ ] `https://YOUR_DOMAIN/robots.txt` and `/sitemap.xml` show the real domain; sitemap
+- [ ] `https://shreegurukrupa.co.in/robots.txt` and `/sitemap.xml` show the real domain; sitemap
   submitted to Search Console.
 - [ ] Backup script ran once; dump exists locally **and** in the off-site bucket; restore
   into `showcase_restore` succeeded; `showcase_restore` was dropped.
@@ -624,12 +897,12 @@ docker compose --env-file .env.production up -d --build
 docker compose --env-file .env.production ps
 docker compose --env-file .env.production logs --tail 40 app
 curl -fsS http://127.0.0.1:3000/api/health
-curl -I https://YOUR_DOMAIN
+curl -I https://shreegurukrupa.co.in
 ```
 
 * Schema changes in `drizzle/` are applied automatically on container start; a failed
   migration is printed with its filename and aborts the start.
-* Changing `YOUR_DOMAIN` / `NEXT_PUBLIC_SITE_URL` requires the `--build` (it is inlined at
+* Changing `shreegurukrupa.co.in` / `NEXT_PUBLIC_SITE_URL` requires the `--build` (it is inlined at
   build time).
 * Keep the last three release tags.
 
@@ -656,9 +929,13 @@ docker compose --env-file .env.production start app
 | Site down / 502 from Caddy | `docker compose ps`, `curl http://127.0.0.1:3000/api/health` | `docker compose logs app`; restart with `docker compose up -d` |
 | `/api/health` 503 | `docker compose logs db` | restart `db`; check disk (`df -h`) |
 | Certificate error | `journalctl -u caddy -n 100`; DNS still points at `SERVER_IP`; port 80 open | `systemctl restart caddy` |
-| Everyone throttled on sign-in | `TRUST_PROXY` / Caddy forwarded headers | confirm `header_up X-Forwarded-For {remote_host}` is in the Caddyfile |
+| Cloudflare 52x / 526 "invalid SSL" | Cloudflare SSL mode and `journalctl -u caddy -n 100` | SSL/TLS → **Full (strict)** (not Flexible). Confirm from the server that Caddy has a valid cert: `sudo journalctl -u caddy -n 100` shows "certificate obtained"; `curl -sI --resolve shreegurukrupa.co.in:443:SERVER_IP https://shreegurukrupa.co.in` returns 200 with a valid cert |
+| Redirect loop (`ERR_TOO_MANY_REDIRECTS`) | Cloudflare SSL mode is **Flexible** while Caddy redirects HTTP→HTTPS | set SSL/TLS to **Full (strict)** |
+| Everyone throttled on sign-in | `TRUST_PROXY` / Caddy forwarded headers | confirm Caddy ≥ 2.7, `trusted_proxies` + `client_ip_headers CF-Connecting-IP` and `header_up X-Forwarded-For {client_ip}` are in the Caddyfile; confirm `TRUST_PROXY=true` |
+| `cf-cache-status: DYNAMIC` on images / JS | Cache Rule missing or expression wrong | check the two rules in §6.6b; verify the origin sends `public, max-age=31536000, immutable` via grey-cloud `curl -I` |
+| Stale image after replace | Media ids change on upload, so a replaced image is a new URL; only a CDN cache of the old URL is reachable by old links | harmless (immutable URL); **Caching → Configuration → Purge Everything** only if you must |
 | Disk full | `docker system df`, `/srv/sri-gurukripa/backups` | prune old images/dumps, `docker system prune` |
-| Lost server | backups in B2/R2 + `.env.production` in the password manager | new CX22, redo §5–§6, restore the latest dump, re-point DNS |
+| Lost server | backups in B2/R2 + `.env.production` in the password manager | new Vultr Cloud Compute Regular 1 GB (or any equivalent VPS), redo §5–§6, restore the latest dump, re-point DNS |
 
 ---
 
@@ -666,18 +943,20 @@ docker compose --env-file .env.production start app
 
 | Item | One-time | Monthly (indicative) |
 |---|---|---|
-| Domain (`.in` / `.com`) | — | ~₹70–130 |
-| Hetzner CX22 (2 vCPU / 4 GB / 40 GB) | — | ~₹400–500 (€4–5) |
+| Domain `shreegurukrupa.co.in` (already owned; renewal only, amortised) | — | ~₹40–80 |
+| **Vultr Cloud Compute Regular** (Mumbai, 1 vCPU / 1 GB / 25 GB SSD / 1 TB, Ubuntu 24.04) | — | **$5** (~₹465 + 18% GST ≈ ₹550; hourly billing, $5 monthly cap) |
+| **Cloudflare** (Free plan: CDN, DNS, TLS edge, cache rules) | ₹0 | ₹0 |
 | TLS (Let's Encrypt via Caddy) | ₹0 | ₹0 |
-| DNS (registrar or Cloudflare free) | ₹0 | ₹0 |
 | Off-site backups (Backblaze B2 / R2 free tier) | ₹0 | ₹0–100 |
 | UptimeRobot (free plan) | ₹0 | ₹0 |
 | Transactional e-mail (only if added later) | ₹0 | ₹0–700 |
-| **Total** | — | **~₹500–1,400 / month** |
+| **Total** | — | **~₹600–1,400 / month** (≈₹600–700 before any optional e-mail) |
 
-No CDN, object storage, managed database or paid platform is required at launch. When the
-media table passes ~1–2 GB (roughly 200–300 photos), revisit object storage / CDN as
-described in `Deployments.md` §6.4.
+Cloudflare's free plan covers the CDN, DNS and TLS edge at no cost; no object storage, managed
+database or paid platform is required at launch. When the media table passes ~1–2 GB (roughly
+200–300 photos), move `media_variants` bytes to object storage (B2/R2) or a paid CDN — the
+Cloudflare Cache Rules from §6.6 already shield the VPS from repeat image traffic; see
+`Deployments.md` §7 for backup sizing as the database grows.
 
 ---
 
@@ -688,8 +967,13 @@ described in `Deployments.md` §6.4.
 - Migrations + admin bootstrap run automatically and idempotently on container start; a
   failed migration aborts the start with its filename in the logs.
 - `NEXT_PUBLIC_SITE_URL` is the single place that decides the public origin (build arg).
-- All public media URLs are immutable and cacheable for a year; listing cards and home
-  cards request small variants, the product gallery is the only large-image request.
+- All public media URLs are immutable and cacheable for a year (`Cache-Control: public,
+  max-age=31536000, immutable`); `/_next/static/*` is content-hashed and also sent with
+  one-year immutable caching; listing cards and home cards request small variants, the
+  product gallery is the only large-image request. These two URL families are what the
+  Cloudflare Cache Rules in §6.6 edge-cache.
+- Dynamic HTML is deliberately `private, no-cache, no-store` (`force-dynamic` + tagged
+  `unstable_cache`, revalidated on every CMS edit) and is **not** cached at the CDN.
 - Listing is incremental (`PagedListing` + `/api/listing`), so a large collection does not
   block first paint; the first page is server-rendered for SEO and no-JS.
 - `HashLink` makes "Visit" a normal document navigation across pages; no RSC round trip.

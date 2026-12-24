@@ -214,7 +214,7 @@ Do not "simplify" it back without running `tests/unit/validation.test.ts`.
   is exactly what a CMS upload would produce. The old geometric demo-image generator was
   removed together with the Maison seed; `scripts/seed.ts` is the single seed. If CC BY /
   BY-SA images stay on a public deployment, the credits must be surfaced — see
-  [`Production-Plan.md`](./Production-Plan.md) §6.
+  [`Production-Plan.md`](./Production-Plan.md) §3.
 
 ---
 
